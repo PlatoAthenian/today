@@ -1,0 +1,13 @@
+# Cloudflare builds the Today server from this repository using these settings.
+name = "today-server"
+main = "worker.js"
+compatibility_date = "2025-11-01"
+
+# Check for due reminders every minute.
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "today-db"
+database_id = "0831fbc0-fc88-4b79-9612-478da413bfa5"
