@@ -1,6 +1,6 @@
 // Service worker: offline app shell + push notifications.
 // Bump CACHE when you change the app so phones pick up the new files quickly.
-const CACHE = 'today-v1';
+const CACHE = 'today-v3';
 const ASSETS = [
   './', './index.html', './app.css', './app.js', './config.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png',

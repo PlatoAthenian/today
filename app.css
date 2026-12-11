@@ -228,3 +228,26 @@ dialog#sheet::backdrop { background: rgba(0,0,0,.55); }
 .actions { display: flex; gap: 10px; }
 .actions .btn { flex: 1; }
 .settings .sec, .stats .sec { margin-left: 4px; margin-right: 4px; }
+
+/* activity history */
+.activity { background: var(--card); border-radius: 16px; padding: 4px 16px 12px; }
+.ev-day { font-size: 13px; font-weight: 600; color: var(--muted); margin: 14px 0 4px; }
+.ev { display: flex; gap: 12px; padding: 6px 0; font-size: 15px; border-top: 1px solid var(--line); }
+.ev-day + .ev { border-top: 0; }
+.ev-t { flex: none; width: 66px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ev-x { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ev-add .ev-x, .ev-edit .ev-x { color: var(--fg); }
+.ev-done .ev-x { color: var(--accent); }
+.ev-delete .ev-x, .ev-undone .ev-x { color: var(--muted); }
+.src { color: var(--accent); font-size: 13px; font-weight: 600; }
+
+/* voice + smart preview */
+.title-wrap { position: relative; }
+.title-wrap .title-in { padding-right: 52px; }
+.mic {
+  position: absolute; right: 3px; top: 3px; width: 44px; height: 44px; border: 0; border-radius: 12px;
+  background: none; color: var(--muted); display: grid; place-items: center;
+}
+.mic.listening { color: var(--on-accent); background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .6; } }
+.hint-line { margin: 8px 4px 0; color: var(--accent); font-size: 15px; font-weight: 600; }

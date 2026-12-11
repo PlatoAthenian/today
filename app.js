@@ -43,6 +43,7 @@ function normalize(s) {
     tasks: Array.isArray(s.tasks) ? s.tasks.filter((t) => t && typeof t.id === 'string' && typeof t.title === 'string') : [],
     doneLog: s.doneLog && typeof s.doneLog === 'object' ? s.doneLog : {},
     settings: Object.assign({ theme: 'dark' }, s.settings || {}),
+    log: Array.isArray(s.log) ? s.log : [],
     updatedAt: Number(s.updatedAt) || 0,
   };
 }
@@ -51,13 +52,20 @@ function readJSON(key) { try { return JSON.parse(localStorage.getItem(key)); } c
 let S = normalize(readJSON(STATE_KEY));               // synced data
 const D = Object.assign({                              // this device only
   userId: '', secret: '', workerUrl: '', remHash: '', dirty: false,
-  lastSync: 0, syncError: '', subEndpoint: '', subPostedAt: 0, vapidKey: '', hintShown: false,
+  lastSync: 0, syncError: '', subEndpoint: '', subPostedAt: 0, vapidKey: '', hintShown: false, tzSent: '',
 }, readJSON(DEVICE_KEY) || {});
 if (!D.userId || !D.secret) { D.userId = hex(8); D.secret = hex(16); }
 
 const persist = () => localStorage.setItem(STATE_KEY, JSON.stringify(S));
 const saveDevice = () => localStorage.setItem(DEVICE_KEY, JSON.stringify(D));
 const find = (id) => S.tasks.find((t) => t.id === id);
+const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+
+/** Activity history: what was added, for when, and what happened to it. */
+function logEvent(type, t, extra = {}) {
+  S.log.push({ at: extra.at || Date.now(), type, title: t.title, date: t.date || null, time: t.time || null, repeat: t.repeat || null, src: extra.src });
+  if (S.log.length > 1000) S.log.splice(0, S.log.length - 1000);
+}
 const maxOrder = () => S.tasks.reduce((m, t) => Math.max(m, t.order || 0), 0);
 
 /** Save a change: store locally, mark for sync, redraw. */
@@ -109,6 +117,7 @@ function addTask({ title, date, time, repeat }) {
     done: false, doneAt: null, order: maxOrder() + 1, createdAt: now, updatedAt: now,
   };
   S.tasks.push(t);
+  logEvent('add', t);
   commit();
   if (t.time && !D.hintShown && pushInfo().can) {
     D.hintShown = true; saveDevice();
@@ -122,6 +131,7 @@ function toggle(id) {
   const now = Date.now();
   if (!t.done) {
     t.done = true; t.doneAt = now;
+    logEvent('done', t);
     const d = todayStr();
     S.doneLog[d] = (S.doneLog[d] || 0) + 1;
     if (t.repeat && t.date && !t.nextId) {
@@ -133,6 +143,7 @@ function toggle(id) {
     const d = ymd(new Date(t.doneAt || now));
     if (S.doneLog[d]) { S.doneLog[d]--; if (!S.doneLog[d]) delete S.doneLog[d]; }
     t.done = false; t.doneAt = null;
+    logEvent('undone', t);
     if (t.nextId) {
       const next = find(t.nextId);
       if (next && !next.done) S.tasks = S.tasks.filter((x) => x !== next);
@@ -146,9 +157,11 @@ function toggle(id) {
 
 function removeTask(id) {
   const before = JSON.stringify(S.tasks);
+  const gone = find(id);
   S.tasks = S.tasks.filter((t) => t.id !== id);
+  if (gone) logEvent('delete', gone);
   commit();
-  toast('Task deleted', 'Undo', () => { S.tasks = JSON.parse(before); commit(); });
+  toast('Task deleted', 'Undo', () => { S.tasks = JSON.parse(before); if (gone) logEvent('restore', gone); commit(); });
 }
 
 // ---------------------------------------------------------------- reminders & calendar
@@ -236,6 +249,29 @@ function adopt(state, updatedAt) {
   render();
 }
 
+/** Tasks added by voice (Siri Shortcut) arrive here through the server. */
+function mergeInbox(items) {
+  let added = 0;
+  for (const it of items) {
+    if (!it || typeof it.id !== 'string' || typeof it.title !== 'string' || find(it.id)) continue;
+    const t = {
+      id: it.id, title: it.title.slice(0, 200), date: it.date || null, time: it.date ? it.time || null : null,
+      repeat: null, repeatDay: null, seriesId: null, nextId: null, done: false, doneAt: null,
+      order: maxOrder() + 1, createdAt: it.createdAt || Date.now(), updatedAt: Date.now(),
+    };
+    S.tasks.push(t);
+    logEvent('add', t, { at: t.createdAt, src: it.source || 'siri' });
+    added++;
+  }
+  if (!added) return;
+  rollover();
+  S.updatedAt = Date.now();
+  persist();
+  D.dirty = true;
+  render();
+  toast(added === 1 ? 'Added 1 task from Siri' : `Added ${added} tasks from Siri`);
+}
+
 let syncTimer = null, syncing = false, syncAgain = false;
 function scheduleSync(delay = 1200) { clearTimeout(syncTimer); syncTimer = setTimeout(() => sync(), delay); }
 
@@ -249,10 +285,15 @@ async function sync({ pull = false } = {}) {
       if (r.ok && r.data && r.data.state && r.data.updatedAt > S.updatedAt) adopt(r.data.state, r.data.updatedAt);
       else if (!r.ok && r.status !== 404) throw new Error(r.data && r.data.error || `Server error ${r.status}`);
     }
+    const ib = await api('/api/inbox');
+    if (ib.ok && ib.data && Array.isArray(ib.data.items) && ib.data.items.length) {
+      mergeInbox(ib.data.items);
+      await api('/api/inbox/ack', { method: 'POST', body: { ids: ib.data.items.map((x) => x.id) } });
+    }
     const reminders = computeReminders();
     const hash = hashStr(JSON.stringify(reminders));
-    if (D.dirty || hash !== D.remHash) {
-      const body = { updatedAt: S.updatedAt };
+    if (D.dirty || hash !== D.remHash || D.tzSent !== TZ) {
+      const body = { updatedAt: S.updatedAt, tz: TZ };
       if (D.dirty) body.state = S;
       if (hash !== D.remHash) body.reminders = reminders;
       const r = await api('/api/sync', { method: 'PUT', body });
@@ -262,6 +303,7 @@ async function sync({ pull = false } = {}) {
         syncAgain = true;
       } else if (r.ok) {
         D.dirty = false;
+        D.tzSent = TZ;
         if (body.reminders) D.remHash = hash;
       } else {
         throw new Error(r.data && r.data.error || `Server error ${r.status}`);
@@ -333,6 +375,7 @@ let view = 'today';
 const TITLES = { today: 'Today', tomorrow: 'Tomorrow', someday: 'Someday', stats: 'Stats', settings: 'Settings' };
 
 const ICON_CAL = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4M12 13v5M9.5 15.5h5"/></svg>';
+const ICON_MIC = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>';
 const ICON_GRIP = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 8h14M5 12h14M5 16h14"/></svg>';
 
 function setView(v) {
@@ -424,7 +467,11 @@ function listHTML(v) {
 // ---- add form
 function addFormHTML(v) {
   return `<form class="add" id="add" autocomplete="off">
-    <input class="title-in" id="add-title" placeholder="${v === 'someday' ? 'Add to Someday' : 'Add a task'}" maxlength="200" enterkeyhint="done" aria-label="New task">
+    <div class="title-wrap">
+      <input class="title-in" id="add-title" placeholder="${v === 'someday' ? 'Add to Someday' : 'Add a task'}" maxlength="200" enterkeyhint="done" aria-label="New task">
+      <button type="button" class="mic" id="add-mic" aria-label="Add by voice">${ICON_MIC}</button>
+    </div>
+    <div class="hint-line" id="add-hint" hidden></div>
     <div class="opts">
       <span class="chip" id="chip-time"><span class="lbl">Time</span><input type="time" id="add-time" aria-label="Time"><button type="button" class="x" data-clear="add-time" aria-label="Clear time">×</button></span>
       <span class="chip" id="chip-date"><span class="lbl">Date</span><input type="date" id="add-date" aria-label="Date"><button type="button" class="x" data-clear="add-date" aria-label="Clear date">×</button></span>
@@ -434,16 +481,64 @@ function addFormHTML(v) {
   </form>`;
 }
 
-/** "Call mom 5pm" / "Gym at 18:30" → title + time */
-function parseTime(s) {
-  let m = s.match(/\s+(?:at\s+|@\s*)?(\d{1,2})(?:[:.]([0-5]\d))?\s*(am|pm)\s*$/i);
-  if (m) {
+/**
+ * Understands what you type or say:
+ * "Call mom tomorrow at 5pm", "Dinner at 8", "Pay rent on Monday at 10am",
+ * "Take pills in 30 minutes", "Lunch at noon", "Read a book someday".
+ * Returns { title, date, time, someday, found } — date is null if none was said.
+ */
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+function parseQuick(text, now = new Date()) {
+  let s = ` ${String(text).replace(/\s+/g, ' ').trim()} `;
+  const today = ymd(now);
+  let date = null, time = null, someday = false, relMin = 0, ambiguous = false, found = false;
+  const take = (re, fn) => {
+    const m = s.match(re);
+    if (!m) return false;
+    s = `${s.slice(0, m.index)} ${s.slice(m.index + m[0].length)}`;
+    fn(m);
+    found = true;
+    return true;
+  };
+  const E = '(?=[\\s.,!?]|$)';
+  take(new RegExp(`\\s(?:in|after)\\s+(\\d+|an?|one|half an?)\\s*(minutes?|mins?|hours?|hrs?)${E}`, 'i'), (m) => {
+    const n = /^half/i.test(m[1]) ? 0.5 : /^(an?|one)$/i.test(m[1]) ? 1 : Number(m[1]);
+    relMin = /^h/i.test(m[2]) ? n * 60 : n;
+  });
+  take(new RegExp(`\\s(?:at\\s+|@\\s*)?(\\d{1,2})(?:[:.](\\d{2}))?\\s*(a\\.?\\s?m\\.?|p\\.?\\s?m\\.?)${E}`, 'i'), (m) => {
     const h = Number(m[1]);
-    if (h >= 1 && h <= 12) return { title: s.slice(0, m.index).trim(), time: `${pad((h % 12) + (/pm/i.test(m[3]) ? 12 : 0))}:${m[2] || '00'}` };
+    if (h < 1 || h > 12) return;
+    time = `${pad((h % 12) + (/p/i.test(m[3]) ? 12 : 0))}:${m[2] || '00'}`;
+  })
+    || take(new RegExp(`\\s(?:at\\s+|@\\s*)?([01]?\\d|2[0-3])[:.]([0-5]\\d)${E}`, 'i'), (m) => {
+      time = `${pad(+m[1])}:${m[2]}`;
+      ambiguous = !m[1].startsWith('0') && +m[1] >= 1 && +m[1] <= 11;
+    })
+    || take(new RegExp(`\\s(?:at\\s+)?noon${E}`, 'i'), () => { time = '12:00'; })
+    || take(new RegExp(`\\s(?:at|@)\\s*([01]?\\d|2[0-3])${E}`, 'i'), (m) => {
+      time = `${pad(+m[1])}:00`;
+      ambiguous = !m[1].startsWith('0') && +m[1] >= 1 && +m[1] <= 11;
+    });
+  take(new RegExp(`\\s(?:today|tonight)${E}`, 'i'), () => { date = today; })
+    || take(new RegExp(`\\s(?:tomorrow|tmrw)${E}`, 'i'), () => { date = addDays(today, 1); })
+    || take(new RegExp(`\\s(?:someday|some day|sometime)${E}`, 'i'), () => { someday = true; })
+    || take(new RegExp(`\\s(?:on\\s+|next\\s+|this\\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)${E}`, 'i'), (m) => {
+      date = addDays(today, ((WEEKDAYS.indexOf(m[1].toLowerCase()) - now.getDay() + 7) % 7) || 7);
+    });
+  let title = s.replace(/\s+/g, ' ').trim().replace(/[\s.,!?]+$/, '').replace(/\s+(?:at|on|for|by|to)$/i, '').trim();
+  title = title.charAt(0).toUpperCase() + title.slice(1);
+  if (relMin > 0) {
+    const d = new Date(+now + relMin * 60_000);
+    date = ymd(d);
+    time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
-  m = s.match(/\s+(?:at|@)\s*([01]?\d|2[0-3])[:.]([0-5]\d)\s*$/i);
-  if (m) return { title: s.slice(0, m.index).trim(), time: `${pad(Number(m[1]))}:${m[2]}` };
-  return null;
+  if (someday) return { title, date: null, time: null, someday: true, found };
+  if (time && ambiguous && (!date || date === today) && fireAt(today, time) <= +now) {
+    const pm = `${pad(+time.slice(0, 2) + 12)}:${time.slice(3)}`;
+    if (fireAt(today, pm) > +now) time = pm; // "dinner at 8" in the evening = 8 PM
+  }
+  if (time && !date && fireAt(today, time) <= +now) date = addDays(today, 1);
+  return { title, date, time, someday: false, found };
 }
 
 function wireAddForm(v) {
@@ -457,6 +552,27 @@ function wireAddForm(v) {
     $('#chip-rep .lbl').textContent = rep.value ? REPEAT[rep.value] : 'Repeat';
     $('#chip-rep').classList.toggle('set', !!rep.value);
     form.classList.toggle('open', !!(title.value || time.value || rep.value || date.value !== defaultDate()));
+    // Live preview of what was understood from the words.
+    const r = resolve();
+    const hint = $('#add-hint');
+    if (r && r.parsed) {
+      hint.textContent = `→ ${r.date ? fmtDate(r.date) : 'Someday'}${r.time ? ' · ' + fmtTime(r.time) : ''}`;
+      hint.hidden = false;
+    } else hint.hidden = true;
+  };
+  /** Combine typed/spoken words with the Time / Date chips (chips win). */
+  const resolve = () => {
+    const raw = title.value.trim();
+    if (!raw) return null;
+    const p = parseQuick(raw);
+    const t = p.title || raw;
+    const dateChip = date.value !== defaultDate();
+    let tm = time.value || p.time || null;
+    let d = dateChip ? date.value || null : p.someday ? null : p.date || date.value || null;
+    if ((tm || rep.value) && !d) d = todayStr();
+    if (tm && !time.value && !dateChip && !p.date && d === todayStr() && fireAt(d, tm) <= Date.now()) d = addDays(d, 1);
+    const parsed = p.found && !!p.title && (p.time || p.date || p.someday) && !(time.value && dateChip);
+    return { title: p.title ? t : raw, date: d, time: tm, parsed };
   };
   const reset = () => { title.value = ''; time.value = ''; rep.value = ''; date.value = defaultDate(); refresh(); };
   reset();
@@ -465,18 +581,54 @@ function wireAddForm(v) {
     const x = e.target.closest('[data-clear]');
     if (x) { e.preventDefault(); $('#' + x.dataset.clear).value = ''; refresh(); }
   });
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    let t = title.value.trim();
-    if (!t) { title.focus(); return; }
-    let tm = time.value || null;
-    if (!tm) { const p = parseTime(t); if (p && p.title) { t = p.title; tm = p.time; } }
-    let d = date.value || null;
-    if (rep.value && !d) d = todayStr();
-    if (tm && !d) d = todayStr();
-    addTask({ title: t, date: d, time: tm, repeat: rep.value || null });
+  const submit = ({ keepFocus = true } = {}) => {
+    const r = resolve();
+    if (!r) { title.focus(); return; }
+    addTask({ title: r.title, date: r.date, time: r.time, repeat: rep.value || null });
     reset();
-    title.focus();
+    if (keepFocus) title.focus();
+    return r;
+  };
+  form.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
+
+  // Voice: speak a task, it is added with the date and time it heard.
+  const mic = $('#add-mic');
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null;
+  mic.addEventListener('click', () => {
+    if (rec) { rec.stop(); return; }
+    if (!SR) {
+      title.focus();
+      toast('Tap the 🎤 on the keyboard and speak, e.g. “Call mom tomorrow at 8pm”');
+      return;
+    }
+    rec = new SR();
+    rec.lang = navigator.language || 'en-US';
+    rec.interimResults = true;
+    rec.continuous = false;
+    let finalText = '';
+    mic.classList.add('listening');
+    title.placeholder = 'Listening…';
+    rec.onresult = (ev) => {
+      let txt = '';
+      for (const res of ev.results) { txt += res[0].transcript; if (res.isFinal) finalText = txt; }
+      title.value = txt;
+      refresh();
+    };
+    rec.onerror = (ev) => {
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') toast('Allow microphone access, or tap the 🎤 on the keyboard instead');
+      else if (ev.error !== 'no-speech' && ev.error !== 'aborted') toast('Didn’t catch that. Try again.');
+    };
+    rec.onend = () => {
+      rec = null;
+      mic.classList.remove('listening');
+      title.placeholder = v === 'someday' ? 'Add to Someday' : 'Add a task';
+      if ((finalText || title.value).trim()) {
+        const r = submit({ keepFocus: false });
+        if (r) toast(`Added “${r.title}”${r.date ? ' · ' + fmtDate(r.date) : ' · Someday'}${r.time ? ' ' + fmtTime(r.time) : ''}`);
+      }
+    };
+    try { rec.start(); } catch { rec = null; mic.classList.remove('listening'); title.focus(); }
   });
 }
 
@@ -508,7 +660,36 @@ function statsHTML() {
     <h3 class="sec">Done per day · last 14 days</h3>
     <div class="chart">${bars}</div>
     <p class="foot">${total} tasks completed in total</p>
+    ${activityHTML()}
   </div>`;
+}
+
+function activityHTML() {
+  const ev = S.log.slice(-200).reverse();
+  if (!ev.length) return '';
+  const when = (e) => (!e.date ? ' to Someday'
+    : ` for ${fmtDate(e.date)}${e.time ? ' at ' + fmtTime(e.time) : ''}${e.repeat ? ', ' + REPEAT[e.repeat].toLowerCase() : ''}`);
+  const text = (e) => {
+    const q = `“${esc(e.title)}”`;
+    switch (e.type) {
+      case 'add': return `Added ${q}${esc(when(e))}${e.src === 'siri' ? ' <span class="src">via Siri</span>' : ''}`;
+      case 'edit': return `Changed ${q} →${esc(when(e))}`;
+      case 'done': return `Completed ${q}`;
+      case 'undone': return `Marked ${q} not done`;
+      case 'delete': return `Deleted ${q}`;
+      case 'restore': return `Restored ${q}`;
+      default: return q;
+    }
+  };
+  let html = '<h3 class="sec">Activity</h3><div class="activity">';
+  let day = '';
+  for (const e of ev) {
+    const d = ymd(new Date(e.at));
+    if (d !== day) { day = d; html += `<div class="ev-day">${esc(fmtDate(d))}</div>`; }
+    const t = new Date(e.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    html += `<div class="ev ev-${e.type}"><span class="ev-t">${t}</span><span class="ev-x">${text(e)}</span></div>`;
+  }
+  return html + '</div>';
 }
 
 // ---- settings
@@ -545,6 +726,15 @@ function settingsHTML() {
         placeholder="https://today-push.yourname.workers.dev" value="${esc(D.workerUrl || CFG.workerUrl || '')}">
       <p class="note" id="sync-status"></p>
       <button class="btn" id="sync-now">Sync now</button>
+    </div>
+
+    <h3 class="sec">Siri</h3>
+    <div class="card">
+      <p class="note">${workerUrl()
+        ? 'Add tasks by voice: “Hey Siri, Add to Today”, then say something like “Call mom tomorrow at 5pm”. Set it up once in the Shortcuts app with these two values:'
+        : 'Set the sync server first, then you can add tasks with Siri.'}</p>
+      ${workerUrl() ? `<code class="code">${esc(workerUrl())}/add</code>
+      <div class="row-btns"><button class="btn" id="siri-url">Copy address</button><button class="btn" id="siri-code">Copy sync code</button></div>` : ''}
     </div>
 
     <h3 class="sec">Sync code</h3>
@@ -589,6 +779,8 @@ function wireSettings() {
     sync({ pull: true }).then(() => { refreshPush(); render(); });
   });
   on('sync-now', () => { D.remHash = ''; sync({ pull: true }); });
+  on('siri-url', async () => { try { await navigator.clipboard.writeText(`${workerUrl()}/add`); toast('Address copied'); } catch { toast(`${workerUrl()}/add`); } });
+  on('siri-code', async () => { try { await navigator.clipboard.writeText(`${D.userId}.${D.secret}`); toast('Sync code copied'); } catch { $('#code').textContent = `${D.userId}.${D.secret}`; } });
   on('code-show', () => { $('#code').textContent = `${D.userId}.${D.secret}`; });
   on('code-copy', async () => {
     try { await navigator.clipboard.writeText(`${D.userId}.${D.secret}`); toast('Sync code copied'); } catch { $('#code').textContent = `${D.userId}.${D.secret}`; }
@@ -697,6 +889,7 @@ $('#edit').addEventListener('submit', (e) => {
   e.preventDefault();
   const t = find(editingId);
   if (!t) { sheet.close(); return; }
+  const was = JSON.stringify([t.title, t.date, t.time, t.repeat]);
   t.title = $('#e-title').value.trim() || t.title;
   t.date = $('#e-date').value || null;
   t.time = t.date ? $('#e-time').value || null : null;
@@ -706,6 +899,7 @@ $('#edit').addEventListener('submit', (e) => {
   t.repeatDay = rep === 'weekly' ? parseYmd(t.date).getDay() : null;
   if (t.date && !t.done && t.date < todayStr()) t.date = todayStr();
   t.updatedAt = Date.now();
+  if (JSON.stringify([t.title, t.date, t.time, t.repeat]) !== was) logEvent('edit', t);
   sheet.close();
   commit();
 });
