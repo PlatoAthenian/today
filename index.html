@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark light">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Today">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="app.css">
+<title>Today</title>
+</head>
+<body>
+<header class="top">
+  <div class="heading">
+    <h1 id="title">Today</h1>
+    <div id="subtitle"></div>
+  </div>
+  <button id="settings-btn" class="icon-btn" aria-label="Settings">
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+  </button>
+</header>
+
+<main id="main"></main>
+
+<nav class="tabs" id="tabs">
+  <button data-view="today">Today</button>
+  <button data-view="tomorrow">Tomorrow</button>
+  <button data-view="someday">Someday</button>
+  <button data-view="stats">Stats</button>
+</nav>
+
+<div id="toast" role="status" hidden></div>
+
+<dialog id="sheet">
+  <form id="edit" method="dialog" autocomplete="off">
+    <input id="e-title" class="title-in" maxlength="200" enterkeyhint="done" aria-label="Title">
+    <div class="field">
+      <label for="e-date">Date</label>
+      <input type="date" id="e-date">
+      <button type="button" class="link" id="e-someday">Someday</button>
+    </div>
+    <div class="field">
+      <label for="e-time">Time</label>
+      <input type="time" id="e-time">
+      <button type="button" class="link" id="e-notime">No time</button>
+    </div>
+    <div class="field">
+      <label for="e-repeat">Repeat</label>
+      <select id="e-repeat">
+        <option value="">Never</option>
+        <option value="daily">Every day</option>
+        <option value="weekdays">Weekdays</option>
+        <option value="weekly">Every week</option>
+      </select>
+    </div>
+    <button type="button" class="btn" id="e-cal">Add to Calendar</button>
+    <div class="actions">
+      <button type="button" class="btn danger" id="e-del">Delete</button>
+      <button type="button" class="btn" id="e-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="e-save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
